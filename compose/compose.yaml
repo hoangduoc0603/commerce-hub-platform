@@ -133,7 +133,7 @@ services:
     volumes:
       - ${GITOPS_DIR:?thiếu GITOPS_DIR, chạy cp .env.example .env}/infra/keycloak/realm:/config:ro
 
-  # Kafka 4.3.2 KRaft 1 node (broker + controller), cùng bản broker dự kiến của lab (kafka.md; Strimzi hoãn tới G1, ticket 15).
+  # Kafka 4.3.2 KRaft 1 node (broker + controller), cùng bản broker với cụm main của lab (Strimzi 1.3.1, gitops/infra/kafka/kafka.yaml; ticket G1-01).
   # Cấu hình theo docs image apache/kafka: có biến KAFKA_* nào thì file mặc định của image bị bỏ, nên khai đủ ở đây.
   kafka:
     image: apache/kafka:4.3.2@sha256:852a0d49fc4e656b022e7f23785411802c9a088c78a7c5e39f33969de9c227a7
@@ -145,7 +145,8 @@ services:
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
       # Hai listener client: HOST cho service trên Mac (localhost:19092), DOCKER cho container trong compose (kafka:9092).
-      # LỆCH LAB: PLAINTEXT, không xác thực. Lab bắt xác thực ở listener nội bộ (kafka.md mục "Bảo mật").
+      # PLAINTEXT, không xác thực: như listener plain của lab ở G1 (lệch chuẩn có chủ đích tới G7, kafka.md). Khi lab bật
+      # mTLS thì đây thành chỗ lệch lab.
       KAFKA_LISTENERS: HOST://:19092,DOCKER://:9092,CONTROLLER://:9093
       KAFKA_ADVERTISED_LISTENERS: HOST://localhost:19092,DOCKER://kafka:9092
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: HOST:PLAINTEXT,DOCKER:PLAINTEXT,CONTROLLER:PLAINTEXT
@@ -189,7 +190,8 @@ services:
       - ./kafka:/scripts:ro
       - kafka-topics-plan:/plan
 
-  # Bước 2: tạo từng topic theo kế hoạch (--if-not-exists). G0 chưa có KafkaTopic nào nên container thoát ngay.
+  # Bước 2: tạo từng topic theo kế hoạch (--if-not-exists). Không có KafkaTopic nào thì container thoát ngay.
+  # Chạy lại không lỗi (kiểm ở G1-01 với 2 KafkaTopic thử: lần 2 thoát 0, topic giữ nguyên).
   kafka-topics:
     image: apache/kafka:4.3.2@sha256:852a0d49fc4e656b022e7f23785411802c9a088c78a7c5e39f33969de9c227a7
     depends_on:

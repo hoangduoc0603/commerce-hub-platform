@@ -1257,7 +1257,7 @@ Dựng ở giai đoạn 0 của commerce-hub (xem `requirements-and-techniques.m
 
 | Thành phần | Cách cài | Ghi chú |
 |---|---|---|
-| Kafka | **Strimzi** operator (bản 1.3.x trong quickstart, Kafka 4.3.x). Cài operator: `kubectl create namespace kafka`, `kubectl create -f 'https://strimzi.io/install/latest?namespace=kafka' -n kafka` | Viết CR `Kafka` + `KafkaNodePool` 3 node, KRaft (không ZooKeeper), `default.replication.factor: 3`, `min.insync.replicas: 2`, memory 1 Gi, heap 512m mỗi broker (ticket 04 của docs) |
+| Kafka | **Strimzi** operator 1.3.1, Kafka 4.3.2. Đã cài qua Argo CD (G1-01, 2026-11-29): chart OCI ghim 1.3.1 ở `gitops/apps/lab/strimzi.yaml`, không dùng URL `install/latest` của quickstart (bản `latest` đổi theo thời gian) | CR `Kafka` `main` + `KafkaNodePool` `dual-role` 3 node KRaft ở `gitops/infra/kafka/kafka.yaml`: `default.replication.factor: 3`, `min.insync.replicas: "2"` ở từng `KafkaTopic`, memory 1 Gi, heap 512m mỗi broker. Bootstrap `main-kafka-bootstrap.kafka.svc:9092` |
 | PostgreSQL | **CloudNativePG** (v1.30.1). Cài bằng manifest `cnpg-1.30.1.yaml` trong trang releases của dự án; lệnh cài chính xác xem trang Installation của CloudNativePG (chưa xác minh) | CR `Cluster` `pg-main`, mặc định `instances: 1` (ADR-0004 của docs). Khi làm thí nghiệm failover thì tăng lên 2 (primary + replica) rồi tắt node đang chạy primary. Backup cần thêm **cert-manager** và plugin **Barman Cloud** v0.16.0, đích là RustFS trên `gw` (MinIO community đã archived) |
 | Redis | Helm chart hoặc manifest StatefulSet tự viết, 1 instance | Lab dùng làm cache, mất cũng không sao |
 | OpenSearch | OpenSearch Helm chart hoặc OpenSearch operator, **1 node** | Tốn RAM nhất; heap khoảng 1–1,5 GB, đặt `limits` khoảng 3 GB; chỉ bật khi làm phần tìm kiếm |

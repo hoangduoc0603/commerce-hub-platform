@@ -8,8 +8,8 @@ Hạ tầng chạy trên Docker Desktop để code một service trên Mac mà k
 | `pgbouncer` | `cloudnative-pg/pgbouncer:1.25.2` | 16432 | Cùng image, digest; `transaction`, `default_pool_size 8` như Pooler |
 | `keycloak` | `keycloak:26.8.2` | 18080 | Cùng image, digest; `start` (không `start-dev`), DB PostgreSQL, memory 1536 MiB |
 | `keycloak-config` | `keycloak-config-cli:6.6.0-26.8.1` | – | Áp **chính** `gitops/infra/keycloak/realm/commerce-hub.yaml`, cùng biến `IMPORT_*` của Job lab |
-| `kafka` | `apache/kafka:4.3.2` | 19092 | Bản broker dự kiến của lab (Strimzi, G1); không tự tạo topic |
-| `kafka-topics-plan`, `kafka-topics` | `mikefarah/yq`, `apache/kafka` | – | Tạo topic từ CR `KafkaTopic` trong gitops (G0 chưa có topic nào) |
+| `kafka` | `apache/kafka:4.3.2` | 19092 | Cùng bản broker với cụm `main` của lab (Strimzi 1.3.1); không tự tạo topic |
+| `kafka-topics-plan`, `kafka-topics` | `mikefarah/yq`, `apache/kafka` | – | Tạo topic từ CR `KafkaTopic` trong gitops; chạy lại không lỗi |
 | `lgtm` (profile `obs`) | `grafana/otel-lgtm:0.41.2` | 3000, 4317, 4318 | Grafana, Tempo, Loki, Prometheus như stack quan sát của lab, gộp một container |
 
 Cổng host dải 1xxxx để không trùng `kubectl port-forward` tới lab (pg-main 5432, Keycloak admin 8180). Trùng cổng thì service trên Mac có thể nối nhầm vào lab. Mọi cổng chỉ nghe `127.0.0.1`.
@@ -92,7 +92,7 @@ Reset phải có `--profile obs`: `down` chỉ gỡ service của profile đang 
 
 Ghi chi tiết tại chỗ trong từng file. Tóm tắt:
 
-- Không TLS ở PostgreSQL, PgBouncer, Keycloak, Kafka. Kafka không xác thực.
+- Không TLS ở PostgreSQL, PgBouncer, Keycloak, Kafka. Kafka không xác thực (lab G1 cũng vậy, mTLS hoãn tới G7).
 - PgBouncer xác thực bằng file mật khẩu, lab dùng `auth_query` với client cert.
 - Keycloak hostname động (issuer theo địa chỉ client gọi), lab cố định `https://auth.lab.internal`. keycloak-config-cli đăng nhập bằng admin bootstrap, lab dùng client service account.
 - Kafka 1 broker: replication factor 1, `min.insync.replicas` của topic bị bỏ. Sửa topic đã tạo trong gitops thì compose không cập nhật theo (`--if-not-exists`); áp lại bằng reset.
