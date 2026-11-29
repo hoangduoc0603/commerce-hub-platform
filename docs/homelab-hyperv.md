@@ -746,6 +746,57 @@ kubectl -n kube-system rollout status deploy/coredns
 kubectl -n kube-system get pods -l k8s-app=kube-dns -o wide   # 2 pod trên 2 node khác nhau
 ```
 
+### 7.6 Giữ chỗ RAM cho OS và control plane (`systemReserved`, `kubeReserved`)
+
+Thêm 2026-11-29 ([ADR-0004](../../docs/adr/0004-single-instance-by-default-on-homelab.md) mục "Xét lại 2026-11-29", số đo ở [bản ghi G0 mục 13](../../docs/experiments/2026-11-g0.md#13-rà-ram-và-đặt-lại-limit-2026-11-29)). Làm **trước khi dựng Kafka**.
+
+**Vì sao:** scheduler xếp pod theo `allocatable` của node trừ tổng request của pod. Mặc định `allocatable` = capacity − 100 Mi (ngưỡng eviction), tức scheduler coi gần hết 7,9 GiB mỗi node là chỗ trống. Thực tế có hai phần không khai request:
+
+- OS, kubelet, containerd: khoảng 620 MiB mỗi node (`free` used trừ phần của pod, đo 28/11).
+- Control plane trên `k8s-cp`: apiserver 2,1–2,6 GiB, cộng etcd, controller-manager, scheduler, tới khoảng 3 GiB. Static pod của kubeadm không khai memory request (riêng etcd khai 100 Mi).
+
+Nên `k8s-cp` trông như node rảnh nhất (request thấp) trong khi đang ít RAM trống nhất, và một broker Kafka 1 Gi có thể bị xếp vào đó. `systemReserved` và `kubeReserved` trừ hai phần này khỏi `allocatable`. Mặc định `enforceNodeAllocatable` chỉ có `pods`, nên kubelet **không** đặt cgroup giới hạn cho OS hay control plane: không thành phần nào bị OOMKilled vì cấu hình này, chỉ scheduler nhìn đúng hơn.
+
+Trên **mỗi node** (k8s-cp, k8s-w1, k8s-w2), sửa `/var/lib/kubelet/config.yaml` rồi restart kubelet:
+
+```bash
+ssh k8s-w1
+sudo cp /var/lib/kubelet/config.yaml /var/lib/kubelet/config.yaml.bak
+sudoedit /var/lib/kubelet/config.yaml     # thêm khối dưới vào cuối file
+sudo systemctl restart kubelet
+systemctl is-active kubelet               # active
+```
+
+Khối thêm vào trên `k8s-w1`, `k8s-w2`:
+
+```yaml
+systemReserved:
+  memory: 640Mi
+```
+
+Trên `k8s-cp`:
+
+```yaml
+systemReserved:
+  memory: 640Mi
+kubeReserved:
+  memory: 3Gi
+```
+
+Kiểm từ Mac:
+
+```bash
+kubectl get nodes -o custom-columns=N:.metadata.name,CAP:.status.capacity.memory,ALLOC:.status.allocatable.memory
+# k8s-cp ≈ 4 128 Mi (7 940 − 640 − 3 072 − 100); k8s-w1, k8s-w2 ≈ 7 200 Mi (7 940 − 640 − 100). Trước khi sửa: 7 840 Mi.
+kubectl describe node k8s-cp | grep -A8 'Allocated resources'   # memory requests dưới 100%
+kubectl get pods -A --field-selector=status.phase=Pending       # không có pod Pending mới
+```
+
+- ConfigMap `kubelet-config` chưa có khóa `systemReserved`/`kubeReserved` (kiểm 2026-11-29), nên file trên node cũng chưa có: thêm vào cuối là đủ. Có rồi thì sửa tại chỗ, không để trùng khóa.
+- Restart kubelet không restart pod đang chạy. Pod đã chạy mà vượt `allocatable` mới không bị đuổi; giới hạn chỉ áp cho lần xếp lịch sau.
+- **`kubeadm upgrade node` ghi lại `/var/lib/kubelet/config.yaml`** từ ConfigMap `kubelet-config`, làm mất hai khóa này: sau mỗi lần nâng cụm (mục 10.6) làm lại mục này. Cách giữ qua nâng cấp (patch `kubeletconfiguration` của kubeadm) **chưa xác minh**, hoãn tới G7.
+- 640 Mi và 3 Gi là số đo cộng dư một ít, không phải mặc định. Đổi khi bản rà RAM (`gitops/scripts/memory-audit.sh`) cho số khác nhiều.
+
 ---
 
 ## 8. Dùng cụm từ Mac và cài add-on
@@ -1117,6 +1168,8 @@ Start-VM gw,k8s-cp,k8s-w1,k8s-w2
 Tắt hẳn một worker (`Stop-VM k8s-w2 -TurnOff`) chính là cách giả lập **node chết** cho thí nghiệm chaos: xem Kafka chọn leader mới, Postgres failover, pod bị đánh dấu và xếp lại sau khoảng 5 phút.
 
 ### 10.6 Nâng cấp Kubernetes và certificate
+
+Sau mỗi lần nâng cụm: làm lại mục 7.6 (`kubeadm upgrade node` ghi đè `systemReserved`, `kubeReserved`).
 
 - **Certificate** do kubeadm tạo hết hạn sau **1 năm** (CA: 10 năm). Kiểm tra: `sudo kubeadm certs check-expiration` trên `k8s-cp`. `kubeadm upgrade` tự gia hạn toàn bộ certificate, nên nâng cụm ít nhất mỗi năm một lần là đủ. Gia hạn tay: `sudo kubeadm certs renew all`, rồi khởi động lại các static pod control plane, rồi copy lại `admin.conf` về Mac (mục 8.1).
 - **Nâng phiên bản**, mỗi lần chỉ lên **một minor** (ví dụ 1.37 → 1.38). Checkpoint (10.4) và backup etcd trước.
