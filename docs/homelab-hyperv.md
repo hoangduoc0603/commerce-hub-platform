@@ -754,7 +754,7 @@ Thêm 2026-11-29 ([ADR-0004](../../docs/adr/0004-single-instance-by-default-on-h
 
 **Hệ quả phải biết trước khi đổi con số:** với `enforceNodeAllocatable: [pods]` (mặc định), kubelet đặt giới hạn memory cho cgroup `kubepods`, nơi chứa **mọi** pod của node, bằng capacity − `systemReserved` − `kubeReserved`. Tổng mức dùng của pod chạm gần giới hạn này thì node báo `MemoryPressure`, kubelet đuổi pod, và kernel có thể OOM-kill tiến trình trong cgroup. Static pod của control plane (apiserver, etcd, controller-manager, scheduler) cũng nằm trong `kubepods`.
 
-**Không dùng `kubeReserved` để giữ chỗ cho control plane.** `kubeReserved` dành cho daemon chạy ngoài pod (kubelet, containerd). Ngày 2026-11-29 đặt thử `kubeReserved: 3Gi` trên `k8s-cp` để scheduler thấy apiserver: `kubepods` của node còn khoảng 4,2 GiB trong khi pod (gồm apiserver 2,1 GiB) đang dùng 4,0 GiB, node vào `MemoryPressure` ngay sau khi restart kubelet và đuổi 2 pod `calico-webhooks`; gỡ ra sau 4 phút. Cách cho scheduler thấy RAM của control plane là khai memory **request** (không limit) cho static pod, ghi ở ticket 15 của G0.
+**Không dùng `kubeReserved` để giữ chỗ cho control plane.** `kubeReserved` dành cho daemon chạy ngoài pod (kubelet, containerd). Ngày 2026-11-29 đặt thử `kubeReserved: 3Gi` trên `k8s-cp` để scheduler thấy apiserver: `kubepods` của node còn khoảng 4,2 GiB trong khi pod (gồm apiserver 2,1 GiB) đang dùng 4,0 GiB, node vào `MemoryPressure` ngay sau khi restart kubelet và đuổi 2 pod `calico-webhooks`; gỡ ra sau 4 phút. Cách cho scheduler thấy RAM của control plane là khai memory **request** (không limit) cho static pod: mục 7.7.
 
 Trên **mỗi node** (k8s-cp, k8s-w1, k8s-w2):
 
@@ -789,6 +789,45 @@ kubectl get pods -A --field-selector=status.phase=Failed      # không có pod E
 - Restart kubelet không restart pod đang chạy, nhưng giới hạn mới của `kubepods` áp ngay: nếu tổng pod của node đã vượt thì kubelet đuổi pod (như sự cố trên). Trước khi tăng con số, kiểm `kubectl get --raw /api/v1/nodes/<node>/proxy/stats/summary | jq '.node.systemContainers[] | select(.name=="pods").memory'`: `workingSetBytes` phải thấp hơn hẳn giới hạn mới.
 - **`kubeadm upgrade node` ghi lại `/var/lib/kubelet/config.yaml`** từ ConfigMap `kubelet-config`, làm mất khóa này: sau mỗi lần nâng cụm (mục 10.6) làm lại mục này. Cách giữ qua nâng cấp (patch `kubeletconfiguration` của kubeadm) **chưa xác minh**, hoãn tới G7.
 - 640 Mi là số đo cộng dư một ít, không phải mặc định. Đổi khi bản rà RAM (`gitops/scripts/memory-audit.sh`) cho số khác nhiều.
+
+### 7.7 Memory request cho static pod của control plane
+
+Thêm 2026-11-29, đã làm trên `k8s-cp` ([bản ghi G0 mục 13](../../docs/experiments/2026-11-g0.md#13-rà-ram-và-đặt-lại-limit-2026-11-29)). kubeadm sinh static pod apiserver, controller-manager, scheduler chỉ có CPU request, etcd có `memory: 100Mi`, trong khi apiserver dùng tới 2,6 GiB. Scheduler cộng request của mirror pod vào node, nên khai memory request cho chính các static pod là đủ để `k8s-cp` không còn trông như node rảnh. Request chỉ dùng cho xếp lịch: không đặt limit, và kubelet không giới hạn cgroup nào theo request (khác `kubeReserved`, mục 7.6).
+
+| Static pod | Memory request | Đỉnh working set đo 27–29/11 |
+|---|---:|---:|
+| `kube-apiserver` | 2 560 Mi | 2 613 MiB (thường 1,8–2,2 GiB) |
+| `etcd` | 256 Mi (kubeadm: 100 Mi) | 213 MiB |
+| `kube-controller-manager` | 192 Mi | 151 MiB |
+| `kube-scheduler` | 64 Mi | 49 MiB |
+
+Giá trị nằm trong patch của kubeadm ở `/etc/kubernetes/patches/<static pod>+strategic.yaml` trên `k8s-cp`, nên `kubeadm upgrade` sinh lại manifest vẫn giữ (mục 10.6). Mỗi file có dạng:
+
+```yaml
+spec:
+  containers:
+  - name: kube-apiserver
+    resources:
+      requests:
+        memory: 2560Mi
+```
+
+Cách đã áp (từng static pod một, scheduler → controller-manager → etcd → apiserver):
+
+1. Sao lưu manifest **ra ngoài** `/etc/kubernetes/manifests/`: `sudo cp -p /etc/kubernetes/manifests/*.yaml /root/manifests-backup-<ngày>/`. kubelet đọc mọi file không ẩn trong thư mục manifests, kể cả `.bak`, nên bản sao lưu để trong đó sẽ thành static pod trùng.
+2. Ghi 4 file patch như trên.
+3. Lấy cấu hình kubeadm của cụm (`kubectl -n kube-system get cm kubeadm-config -o jsonpath='{.data.ClusterConfiguration}'`), ghép thêm một `InitConfiguration` có `localAPIEndpoint.advertiseAddress: 10.20.0.10`, `nodeRegistration.name: k8s-cp` và `patches.directory: /etc/kubernetes/patches` (kubeadm không cho dùng cờ `--patches` cùng `--config`).
+4. Sinh thử: `sudo kubeadm init phase control-plane all --config <file> --dry-run` và `sudo kubeadm init phase etcd local --config <file> --dry-run`. File sinh ra nằm ở `/etc/kubernetes/tmp/kubeadm-init-dryrun*/`. `diff` với manifest đang chạy phải chỉ khác đúng dòng `memory`.
+5. Chép từng file sinh ra vào `/etc/kubernetes/manifests/` (`sudo install -m 600 -o root -g root <dryrun>/<pod>.yaml /etc/kubernetes/manifests/`), đợi mirror pod `Ready` với request mới rồi mới sang file kế. apiserver mất khoảng 55 giây; trong lúc đó các controller mất kết nối sẽ thoát với exit 1 rồi tự chạy lại (cert-manager, trust-manager, CloudNativePG, kube-state-metrics, tigera-operator đều restart một lần ngày 2026-11-29, không OOMKilled).
+6. Xóa thư mục dry-run.
+
+Kiểm từ Mac:
+
+```bash
+kubectl -n kube-system get pods -l tier=control-plane \
+  -o 'custom-columns=N:.metadata.name,MEM:.spec.containers[0].resources.requests.memory'
+kubectl describe node k8s-cp | grep -A6 'Allocated resources'   # memory requests ≈ 5 216 Mi (72%)
+```
 
 ---
 
@@ -1165,7 +1204,7 @@ Tắt hẳn một worker (`Stop-VM k8s-w2 -TurnOff`) chính là cách giả lậ
 Sau mỗi lần nâng cụm: làm lại mục 7.6 (`kubeadm upgrade node` ghi đè `systemReserved`).
 
 - **Certificate** do kubeadm tạo hết hạn sau **1 năm** (CA: 10 năm). Kiểm tra: `sudo kubeadm certs check-expiration` trên `k8s-cp`. `kubeadm upgrade` tự gia hạn toàn bộ certificate, nên nâng cụm ít nhất mỗi năm một lần là đủ. Gia hạn tay: `sudo kubeadm certs renew all`, rồi khởi động lại các static pod control plane, rồi copy lại `admin.conf` về Mac (mục 8.1).
-- **Nâng phiên bản**, mỗi lần chỉ lên **một minor** (ví dụ 1.37 → 1.38). Checkpoint (10.4) và backup etcd trước.
+- **Nâng phiên bản**, mỗi lần chỉ lên **một minor** (ví dụ 1.37 → 1.38). Checkpoint (10.4) và backup etcd trước. Chạy `kubeadm upgrade apply`/`kubeadm upgrade node` trên `k8s-cp` **kèm `--patches /etc/kubernetes/patches`** để giữ memory request của static pod (mục 7.7); thiếu cờ này thì manifest sinh lại mất request.
   1. Trên mọi node: đổi `v1.37` thành `v1.38` trong `/etc/apt/sources.list.d/kubernetes.list`, rồi `apt-get update`.
   2. `k8s-cp`: `apt-mark unhold kubeadm`, cài bản kubeadm mới, `apt-mark hold kubeadm`; `sudo kubeadm upgrade plan`; `sudo kubeadm upgrade apply v1.38.x`; drain, nâng `kubelet` và `kubectl` theo cách tương tự, `systemctl restart kubelet`, uncordon.
   3. Từng worker: nâng kubeadm, `sudo kubeadm upgrade node`, drain (chạy từ Mac), nâng kubelet và kubectl, restart kubelet, uncordon.
