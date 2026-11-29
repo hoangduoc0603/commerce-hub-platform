@@ -746,56 +746,49 @@ kubectl -n kube-system rollout status deploy/coredns
 kubectl -n kube-system get pods -l k8s-app=kube-dns -o wide   # 2 pod trên 2 node khác nhau
 ```
 
-### 7.6 Giữ chỗ RAM cho OS và control plane (`systemReserved`, `kubeReserved`)
+### 7.6 Giữ chỗ RAM cho OS (`systemReserved`)
 
-Thêm 2026-11-29 ([ADR-0004](../../docs/adr/0004-single-instance-by-default-on-homelab.md) mục "Xét lại 2026-11-29", số đo ở [bản ghi G0 mục 13](../../docs/experiments/2026-11-g0.md#13-rà-ram-và-đặt-lại-limit-2026-11-29)). Làm **trước khi dựng Kafka**.
+Thêm 2026-11-29 ([ADR-0004](../../docs/adr/0004-single-instance-by-default-on-homelab.md) mục "Xét lại 2026-11-29", số đo và sự cố ở [bản ghi G0 mục 13](../../docs/experiments/2026-11-g0.md#13-rà-ram-và-đặt-lại-limit-2026-11-29)). Đã làm trên cả 3 node ngày 2026-11-29.
 
-**Vì sao:** scheduler xếp pod theo `allocatable` của node trừ tổng request của pod. Mặc định `allocatable` = capacity − 100 Mi (ngưỡng eviction), tức scheduler coi gần hết 7,9 GiB mỗi node là chỗ trống. Thực tế có hai phần không khai request:
+**Vì sao:** scheduler xếp pod theo `allocatable` của node trừ tổng request của pod. Mặc định `allocatable` = capacity − 100 Mi (ngưỡng eviction), tức scheduler coi gần hết 7,9 GiB mỗi node là chỗ trống, trong khi OS, kubelet, containerd đã dùng khoảng 620 MiB mỗi node (`free` used trừ phần của pod, đo 28/11). `systemReserved` trừ phần này khỏi `allocatable`.
 
-- OS, kubelet, containerd: khoảng 620 MiB mỗi node (`free` used trừ phần của pod, đo 28/11).
-- Control plane trên `k8s-cp`: apiserver 2,1–2,6 GiB, cộng etcd, controller-manager, scheduler, tới khoảng 3 GiB. Static pod của kubeadm không khai memory request (riêng etcd khai 100 Mi).
+**Hệ quả phải biết trước khi đổi con số:** với `enforceNodeAllocatable: [pods]` (mặc định), kubelet đặt giới hạn memory cho cgroup `kubepods`, nơi chứa **mọi** pod của node, bằng capacity − `systemReserved` − `kubeReserved`. Tổng mức dùng của pod chạm gần giới hạn này thì node báo `MemoryPressure`, kubelet đuổi pod, và kernel có thể OOM-kill tiến trình trong cgroup. Static pod của control plane (apiserver, etcd, controller-manager, scheduler) cũng nằm trong `kubepods`.
 
-Nên `k8s-cp` trông như node rảnh nhất (request thấp) trong khi đang ít RAM trống nhất, và một broker Kafka 1 Gi có thể bị xếp vào đó. `systemReserved` và `kubeReserved` trừ hai phần này khỏi `allocatable`. Mặc định `enforceNodeAllocatable` chỉ có `pods`, nên kubelet **không** đặt cgroup giới hạn cho OS hay control plane: không thành phần nào bị OOMKilled vì cấu hình này, chỉ scheduler nhìn đúng hơn.
+**Không dùng `kubeReserved` để giữ chỗ cho control plane.** `kubeReserved` dành cho daemon chạy ngoài pod (kubelet, containerd). Ngày 2026-11-29 đặt thử `kubeReserved: 3Gi` trên `k8s-cp` để scheduler thấy apiserver: `kubepods` của node còn khoảng 4,2 GiB trong khi pod (gồm apiserver 2,1 GiB) đang dùng 4,0 GiB, node vào `MemoryPressure` ngay sau khi restart kubelet và đuổi 2 pod `calico-webhooks`; gỡ ra sau 4 phút. Cách cho scheduler thấy RAM của control plane là khai memory **request** (không limit) cho static pod, ghi ở ticket 15 của G0.
 
-Trên **mỗi node** (k8s-cp, k8s-w1, k8s-w2), sửa `/var/lib/kubelet/config.yaml` rồi restart kubelet:
+Trên **mỗi node** (k8s-cp, k8s-w1, k8s-w2):
 
 ```bash
 ssh k8s-w1
-sudo cp /var/lib/kubelet/config.yaml /var/lib/kubelet/config.yaml.bak
+sudo cp /var/lib/kubelet/config.yaml /var/lib/kubelet/config.yaml.bak-$(date +%F)
+sudo grep -nE 'systemReserved|kubeReserved' /var/lib/kubelet/config.yaml   # không in gì
 sudoedit /var/lib/kubelet/config.yaml     # thêm khối dưới vào cuối file
-sudo systemctl restart kubelet
+sudo tail -3 /var/lib/kubelet/config.yaml # systemReserved: sát lề trái, memory: thụt 2 dấu cách
+sudo systemctl restart kubelet            # kubelet chỉ đọc file lúc khởi động
 systemctl is-active kubelet               # active
+exit
 ```
 
-Khối thêm vào trên `k8s-w1`, `k8s-w2`:
+Khối thêm vào:
 
 ```yaml
 systemReserved:
   memory: 640Mi
-```
-
-Trên `k8s-cp`:
-
-```yaml
-systemReserved:
-  memory: 640Mi
-kubeReserved:
-  memory: 3Gi
 ```
 
 Kiểm từ Mac:
 
 ```bash
-kubectl get nodes -o custom-columns=N:.metadata.name,CAP:.status.capacity.memory,ALLOC:.status.allocatable.memory
-# k8s-cp ≈ 4 128 Mi (7 940 − 640 − 3 072 − 100); k8s-w1, k8s-w2 ≈ 7 200 Mi (7 940 − 640 − 100). Trước khi sửa: 7 840 Mi.
-kubectl describe node k8s-cp | grep -A8 'Allocated resources'   # memory requests dưới 100%
-kubectl get pods -A --field-selector=status.phase=Pending       # không có pod Pending mới
+kubectl get nodes -o 'custom-columns=N:.metadata.name,ALLOC:.status.allocatable.memory'
+# mỗi node ≈ 7 372 000Ki ≈ 7 200 Mi (7 940 − 640 − 100). Trước khi sửa: ≈ 7 840 Mi.
+kubectl get node k8s-cp -o jsonpath='{.status.conditions[?(@.type=="MemoryPressure")].status}'   # False
+kubectl get pods -A --field-selector=status.phase=Failed      # không có pod Evicted mới
 ```
 
 - ConfigMap `kubelet-config` chưa có khóa `systemReserved`/`kubeReserved` (kiểm 2026-11-29), nên file trên node cũng chưa có: thêm vào cuối là đủ. Có rồi thì sửa tại chỗ, không để trùng khóa.
-- Restart kubelet không restart pod đang chạy. Pod đã chạy mà vượt `allocatable` mới không bị đuổi; giới hạn chỉ áp cho lần xếp lịch sau.
-- **`kubeadm upgrade node` ghi lại `/var/lib/kubelet/config.yaml`** từ ConfigMap `kubelet-config`, làm mất hai khóa này: sau mỗi lần nâng cụm (mục 10.6) làm lại mục này. Cách giữ qua nâng cấp (patch `kubeletconfiguration` của kubeadm) **chưa xác minh**, hoãn tới G7.
-- 640 Mi và 3 Gi là số đo cộng dư một ít, không phải mặc định. Đổi khi bản rà RAM (`gitops/scripts/memory-audit.sh`) cho số khác nhiều.
+- Restart kubelet không restart pod đang chạy, nhưng giới hạn mới của `kubepods` áp ngay: nếu tổng pod của node đã vượt thì kubelet đuổi pod (như sự cố trên). Trước khi tăng con số, kiểm `kubectl get --raw /api/v1/nodes/<node>/proxy/stats/summary | jq '.node.systemContainers[] | select(.name=="pods").memory'`: `workingSetBytes` phải thấp hơn hẳn giới hạn mới.
+- **`kubeadm upgrade node` ghi lại `/var/lib/kubelet/config.yaml`** từ ConfigMap `kubelet-config`, làm mất khóa này: sau mỗi lần nâng cụm (mục 10.6) làm lại mục này. Cách giữ qua nâng cấp (patch `kubeletconfiguration` của kubeadm) **chưa xác minh**, hoãn tới G7.
+- 640 Mi là số đo cộng dư một ít, không phải mặc định. Đổi khi bản rà RAM (`gitops/scripts/memory-audit.sh`) cho số khác nhiều.
 
 ---
 
@@ -1169,7 +1162,7 @@ Tắt hẳn một worker (`Stop-VM k8s-w2 -TurnOff`) chính là cách giả lậ
 
 ### 10.6 Nâng cấp Kubernetes và certificate
 
-Sau mỗi lần nâng cụm: làm lại mục 7.6 (`kubeadm upgrade node` ghi đè `systemReserved`, `kubeReserved`).
+Sau mỗi lần nâng cụm: làm lại mục 7.6 (`kubeadm upgrade node` ghi đè `systemReserved`).
 
 - **Certificate** do kubeadm tạo hết hạn sau **1 năm** (CA: 10 năm). Kiểm tra: `sudo kubeadm certs check-expiration` trên `k8s-cp`. `kubeadm upgrade` tự gia hạn toàn bộ certificate, nên nâng cụm ít nhất mỗi năm một lần là đủ. Gia hạn tay: `sudo kubeadm certs renew all`, rồi khởi động lại các static pod control plane, rồi copy lại `admin.conf` về Mac (mục 8.1).
 - **Nâng phiên bản**, mỗi lần chỉ lên **một minor** (ví dụ 1.37 → 1.38). Checkpoint (10.4) và backup etcd trước.
