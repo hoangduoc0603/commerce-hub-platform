@@ -23,7 +23,7 @@ Máy bàn: Windows 10 Pro + Hyper-V
   ├─ vSwitch "LabNAT" (Internal + WinNAT)  ── mạng riêng 10.20.0.0/24, gateway 10.20.0.1 = Windows
   │     │
   │     ├─ gw       10.20.0.5   Tailscale subnet router
-  │     │                       + dnsmasq cho lab.internal (cổng 53) + Mailpit (SMTP 1025, UI 8025)
+  │     │                       + dnsmasq cho lab.internal (cổng 53)
   │     ├─ k8s-cp   10.20.0.10  control plane (etcd, apiserver, scheduler, controller-manager) + nhận pod
   │     ├─ k8s-w1   10.20.0.11  worker
   │     └─ k8s-w2   10.20.0.12  worker
@@ -54,7 +54,7 @@ Mạng trong cụm: pod 10.244.0.0/16 (Calico), service 10.96.0.0/12 (mặc đ�
 | VM | vCPU | RAM | Ổ ảo (dynamic, tối đa) | Vai trò |
 |---|---|---|---|---|
 | Windows (host) | — | ~6 GB | — | Hệ điều hành, ứng dụng hằng ngày |
-| gw | 1 | 2 GB | 100 GB | Tailscale subnet router, dnsmasq (`lab.internal`), Mailpit |
+| gw | 1 | 2 GB | 100 GB | Tailscale subnet router, dnsmasq (`lab.internal`) |
 | k8s-cp | 4 | 8 GB | 100 GB | Control plane + workload |
 | k8s-w1 | 6 | 8 GB | 100 GB | Worker |
 | k8s-w2 | 6 | 8 GB | 100 GB | Worker |
@@ -76,7 +76,7 @@ Mạng trong cụm: pod 10.244.0.0/16 (Calico), service 10.96.0.0/12 (mặc đ�
 | Envoy Gateway (controller 256 Mi, Envoy 1 replica 128 Mi, shutdown-manager 32 Mi) + trust-manager 64 Mi ([ADR-0013](../../docs/adr/0013-gateway-api-envoy-gateway-shared-edge.md)) | ~480 MiB |
 | **Còn dư** | **~520 MiB** |
 
-Redis (Giai đoạn 3) và OpenSearch (Giai đoạn 6) chưa có trong bảng: tới giai đoạn đó phải tính lại. dnsmasq và Mailpit chạy trên `gw` nên không tính vào bảng này. Dòng Envoy Gateway là limit đặt tay theo benchmark của bản v1.10.0, phải đo lại ở G0.
+Redis (Giai đoạn 3) và OpenSearch (Giai đoạn 6) chưa có trong bảng: tới giai đoạn đó phải tính lại. dnsmasq chạy trên `gw` nên không tính vào bảng này. Dòng Envoy Gateway là limit đặt tay theo benchmark của bản v1.10.0, phải đo lại ở G0.
 
 Đây là ước lượng cho lab, không phải số đo. OpenSearch nên chỉ bật khi cần. Đổi RAM của VM rất dễ: `Stop-VM`, `Set-VMMemory -VMName <vm> -StartupBytes 10GB`, `Start-VM`.
 
@@ -1022,7 +1022,9 @@ Lab dùng CA nội bộ, không dùng chứng chỉ công khai ([ADR-0014](../..
 
 Safari, JDK và Node có thực thi name constraints trên root do người dùng thêm vào hay không: **chưa xác minh**, kiểm theo bảng bằng chứng của cluster-entry.md khi dựng G0.
 
-### 8.9 Mailpit trên `gw`
+### 8.9 ~~Mailpit trên `gw`~~ (không cài)
+
+**Bỏ 2026-11-29:** Keycloak không gửi email ([SRS 1.5](../../docs/requirements/srs.md)), nên không cài Mailpit. Phần dưới giữ để tham khảo.
 
 Keycloak gửi email xác minh và quên mật khẩu tới **Mailpit v1.33.1** chạy trên `gw`, không chạy trong cụm (không tốn RAM của cụm). Cài binary vào `/usr/local/bin` và chạy bằng systemd với user riêng, `MemoryMax=128M`; `gw` không cài Docker (lý do ở mục 6). Tham số: SMTP `10.20.0.5:1025`, UI và API `10.20.0.5:8025`, `--compression 0`, `--max 500`, `--max-message-size` nhỏ. Thông số và nguồn theo checklist "Mailpit trên `gw`" của [cluster-entry.md](../../docs/standards/cluster-entry.md#mailpit-trên-gw).
 
