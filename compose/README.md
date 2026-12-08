@@ -28,6 +28,8 @@ Cần: Docker Desktop (VM ≥ 4 GB), repo `gitops` clone cạnh `platform`.
 cp .env.example .env
 ```
 
+Đã có `.env` từ trước: khi `.env.example` thêm biến (G1-08 thêm `SELLER_WEB_*`, `CATALOG_CLIENT_SECRET`), chép các dòng mới sang `.env`; thiếu biến thì compose dừng và nêu tên biến.
+
 ```bash
 docker compose up -d && docker compose wait keycloak-config kafka-topics
 ```
@@ -75,6 +77,7 @@ Grafana ở <http://localhost:3000> (ẩn danh, quyền admin), Explore → Temp
 | Việc | Lệnh |
 |---|---|
 | Áp lại realm sau khi sửa file trong gitops | `docker compose up keycloak-config` |
+| Test realm (đăng ký, BR-02, client) | Trong `gitops`: `KC_ADMIN_USER=admin KC_ADMIN_PASSWORD=<KC_BOOTSTRAP_ADMIN_PASSWORD> SELLER_WEB_CLIENT_SECRET=… CATALOG_CLIENT_SECRET=… SELLER_WEB_BACKCHANNEL_LOGOUT_URL=… BACKCHANNEL_LISTEN=1 python3 scripts/test_realm_commerce_hub.py -v` (giá trị lấy từ `.env`) |
 | Admin Console | <http://localhost:18080/admin>, user `admin`, mật khẩu `KC_BOOTSTRAP_ADMIN_PASSWORD` |
 | psql | `psql -h localhost -p 15432 -U postgres` |
 | Dừng, giữ dữ liệu | `docker compose --profile obs stop` |
@@ -96,5 +99,5 @@ Ghi chi tiết tại chỗ trong từng file. Tóm tắt:
 - PgBouncer xác thực bằng file mật khẩu, lab dùng `auth_query` với client cert.
 - Keycloak hostname động (issuer theo địa chỉ client gọi), lab cố định `https://auth.lab.internal`. keycloak-config-cli đăng nhập bằng admin bootstrap, lab dùng client service account.
 - Kafka 1 broker: replication factor 1, `min.insync.replicas` của topic bị bỏ. Sửa topic đã tạo trong gitops thì compose không cập nhật theo (`--if-not-exists`); áp lại bằng reset.
-- SMTP của realm trỏ Mailpit trên `gw` (10.20.0.5): không tới được từ Mac, G0 không gửi email.
+- Client `seller-web` trỏ seller-web chạy trên Mac (`SELLER_WEB_URL`, cổng 3001 vì Grafana giữ 3000); backchannel logout đi qua `host.docker.internal`. Lab: `https://app.lab.internal` và Service trong cụm.
 - Không giới hạn memory trừ Keycloak; số đo RAM ở `docs/experiments/2026-11-g0-32-compose-dev-loop.md` (repo `docs`).

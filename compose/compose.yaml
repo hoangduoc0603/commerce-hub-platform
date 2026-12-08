@@ -126,10 +126,13 @@ services:
       IMPORT_REMOTESTATE_ENABLED: "true"
       IMPORT_VARSUBSTITUTION_ENABLED: "true"
       IMPORT_VALIDATE: "true"
-      # Thay vào $(env:SMOKE_TEST_CLIENT_SECRET) của file realm. Thiếu thì công cụ dừng (undefined-is-error).
+      # Thay vào $(env:...) của file realm. Thiếu biến nào thì công cụ dừng (undefined-is-error), nên khai đủ ở đây.
       SMOKE_TEST_CLIENT_SECRET: ${SMOKE_TEST_CLIENT_SECRET:?thiếu SMOKE_TEST_CLIENT_SECRET, chạy cp .env.example .env}
-      # Không ghi đè smtpServer (10.20.0.5:1025, Mailpit trên gw): G0 không gửi email, trên Mac đó chỉ là cấu hình không
-      # dùng tới. Cần kiểm email thì thêm service Mailpit và đổi host trong realm thành $(env:...) (ticket 32).
+      # Client của seller-web và catalog (G1-08). Lab: SealedSecret realm-commerce-hub và env của Job.
+      SELLER_WEB_CLIENT_SECRET: ${SELLER_WEB_CLIENT_SECRET:?thiếu SELLER_WEB_CLIENT_SECRET, chạy cp .env.example .env}
+      CATALOG_CLIENT_SECRET: ${CATALOG_CLIENT_SECRET:?thiếu CATALOG_CLIENT_SECRET, chạy cp .env.example .env}
+      SELLER_WEB_URL: ${SELLER_WEB_URL:?thiếu SELLER_WEB_URL, chạy cp .env.example .env}
+      SELLER_WEB_BACKCHANNEL_LOGOUT_URL: ${SELLER_WEB_BACKCHANNEL_LOGOUT_URL:?thiếu SELLER_WEB_BACKCHANNEL_LOGOUT_URL, chạy cp .env.example .env}
     volumes:
       - ${GITOPS_DIR:?thiếu GITOPS_DIR, chạy cp .env.example .env}/infra/keycloak/realm:/config:ro
 
